@@ -374,6 +374,8 @@ export async function runVectorArms(
         req.imageArmRan = true;
       }
     } catch (err) {
+      // A refused engine option (the Rust engine's engine_capability_missing) must not read as a provider outage: pass it on.
+      rethrowCapabilityRefusal(err);
       const reason = err instanceof Error ? err.message : String(err);
       console.error(
         `[cross-modal] unified_multimodal embed failed; falling back to dual-column path. reason=${reason}`,
@@ -409,6 +411,9 @@ export async function runVectorArms(
       imageVectorList = imageList;
       req.imageArmRan = true;
     } catch (err) {
+      // A refused engine option (the Rust engine's engine_capability_missing)
+      // is not an embed failure: pass it on rather than answer without the arm.
+      rethrowCapabilityRefusal(err);
       // Fail-open per behavioral invariant 2.
       const reason = err instanceof Error ? err.message : String(err);
       console.error(
