@@ -78,6 +78,21 @@ describe('buildCJKKeywordSql (#3986)', () => {
     expect(flat!.sql).not.toContain('best_per_page');
   });
 
+  // `stale` is per page, so the dedup statement must evaluate it after the page
+  // pool and the user LIMIT, not once per row of the pooled window.
+  test('dedup=true computes `stale` after the limit; dedup=false still inline', () => {
+    const dedup = buildCJKKeywordSql('東京', ctx({ dedup: true }));
+    expect(dedup!.sql).toMatch(/page_hits AS \(SELECT \* FROM best_per_page[^)]*LIMIT \$\d+ OFFSET \$\d+\)/);
+    expect(dedup!.sql).not.toContain('te.page_id = p.id');
+    expect(dedup!.sql).toContain('te.page_id = ph.page_id');
+    expect(dedup!.sql).toContain('FROM page_hits ph JOIN pages p ON p.id = ph.page_id');
+    // Chunk grain returns every matched chunk, so its rows share this shape and
+    // keep the inline flag (the caller applies its own LIMIT/OFFSET).
+    const flat = buildCJKKeywordSql('東京', ctx({ dedup: false }));
+    expect(flat!.sql).toContain('te.page_id = p.id');
+    expect(flat!.sql).not.toContain('page_hits');
+  });
+
   test('sourceIds[] wins over scalar sourceId (federated subsumes single-source)', () => {
     const both = buildCJKKeywordSql('東京', ctx({
       opts: { sourceIds: ['a', 'b'], sourceId: 'c' },
