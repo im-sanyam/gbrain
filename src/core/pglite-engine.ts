@@ -1576,9 +1576,11 @@ export class PGLiteEngine implements BrainEngine {
              THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
            cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
            ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', ${rankParam})) * ${keywordPhraseFactorSql(ftsLang, rankParam, opts?.keywordPhrase === true)} * ${sourceFactorCase} AS score,
-           CASE WHEN p.updated_at < (
-             SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = p.id
-           ) THEN true ELSE false END AS stale
+           -- The timeline stale probe is a correlated MAX() over timeline_entries, so it
+           -- is projected after the LIMIT (below), over the returned rows only. Computed
+           -- here it ran once per matching chunk, and an OR-of-terms retry matches almost
+           -- every chunk (1,593 of 1,648 on a 1,500-page bench brain): 12.7 ms of 37 ms.
+           p.updated_at AS updated_at
          FROM content_chunks cc
          JOIN pages p ON p.id = cc.page_id
          JOIN sources s ON s.id = p.source_id
@@ -1591,8 +1593,12 @@ export class PGLiteEngine implements BrainEngine {
          LIMIT $2
        ),
        ${buildBestPerPagePoolCte('ranked')}
-       SELECT * FROM best_per_page
-       ORDER BY score DESC, page_id ASC, chunk_id ASC
+       SELECT bpp.*,
+         CASE WHEN bpp.updated_at < (
+           SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = bpp.page_id
+         ) THEN true ELSE false END AS stale
+       FROM best_per_page bpp
+       ORDER BY bpp.score DESC, bpp.page_id ASC, bpp.chunk_id ASC
        LIMIT $3 OFFSET $4`;
 
     const { rows: strict } = opts?.orFill ? { rows: [] } : await this.db.query(keywordSql, params);

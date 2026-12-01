@@ -1,0 +1,4 @@
+**PGLite keyword search computes its timeline `stale` flag after the LIMIT instead of once per matching chunk.**
+
+### Changed
+- The keyword statement in `PGLiteEngine.searchKeyword` projected `stale` inside the `ranked` CTE, so the correlated `MAX(timeline_entries.created_at)` probe ran once for every chunk the query matched. The OR-of-terms retry that fills an under-filled keyword arm matches nearly the whole brain (1,593 of 1,648 chunks on a 1,500-page bench brain), so it paid that probe 1,593 times. The probe now runs in the final `SELECT`, over the returned rows only. Results are unchanged: the same rows, scores and `stale` values come back for a fixed 25-query set. On a 1,500-page PGLite brain with embeddings off, that statement drops from 39.8 ms to 27.0 ms p50 in isolation, and warm `search` drops from 81.8 ms to 79.4 ms p50 (−2.4 ms median over 3 interleaved rounds).
