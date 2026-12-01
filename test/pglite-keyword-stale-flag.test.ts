@@ -11,6 +11,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { SearchResult } from '../src/core/types.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
 import { prepareMarkdownChunks } from '../src/core/markdown-chunks.ts';
@@ -35,7 +36,7 @@ async function age(slug: string): Promise<void> {
   await engine.executeRaw(`UPDATE pages SET updated_at = now() - interval '1 hour' WHERE slug = $1`, [slug]);
 }
 
-const flag = (rows: Array<{ slug: string; stale?: boolean }>, slug: string) => rows.find((r) => r.slug === slug)?.stale;
+const flag = (rows: SearchResult[], slug: string) => rows.find((r) => r.slug === slug)?.stale;
 
 describe('PGLite keyword stale flag', () => {
   test('a timeline entry newer than the page marks its keyword hit stale', async () => {
