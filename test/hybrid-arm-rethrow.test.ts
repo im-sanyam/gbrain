@@ -18,11 +18,12 @@
  * no gateway/network is ever hit.
  */
 
-import { describe, test, expect } from 'bun:test';
+import { afterEach, beforeEach, describe, test, expect } from 'bun:test';
 
 import { hybridSearch } from '../src/core/search/hybrid.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { SearchResult } from '../src/core/types.ts';
+import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { sqlEngineKind } from '../src/core/sql-engine-kind.ts';
@@ -37,17 +38,19 @@ function accessError(msg = 'connect ECONNREFUSED 127.0.0.1:5432'): Error & { cod
 function fakeEngine(arms: {
   searchKeyword: () => Promise<SearchResult[]>;
   searchTitles: () => Promise<SearchResult[]>;
+  searchVector?: (embedding: Float32Array, opts?: { embeddingColumn?: string }) => Promise<SearchResult[]>;
+  config?: Record<string, string>;
 }): BrainEngine {
   return {
     kind: 'pglite',
-    getConfig: async () => null,
+    getConfig: async (key: string) => arms.config?.[key] ?? null,
     executeRaw: async () => [],
     resolveAliases: async () => new Map(),
     getPage: async () => null,
     getContentFlagsByPageIds: async () => new Map(),
     getUnverifiedExtractionPageIds: async () => new Map(),
     relationalFanout: async () => [],
-    searchVector: async () => [],
+    searchVector: arms.searchVector ?? (async () => []),
     searchKeyword: arms.searchKeyword,
     searchTitles: arms.searchTitles,
   } as unknown as BrainEngine;
@@ -202,5 +205,74 @@ describe('no PGLite or Postgres path raises engine_capability_missing', () => {
     };
     walk(root);
     expect(callers).toEqual(['core/sql-engine-kind.ts']);
+  });
+});
+
+// A multimodal provider on an engine that serves only the text column (the
+// Rust engine): `searchVector` refuses the image / unified multimodal columns
+// with `engine_capability_missing`. That refusal is a capability answer, not a
+// provider outage — the caller asked for an image search and must get the
+// refusal, never a text-only answer that reads healthy (#9759).
+describe('a refused multimodal vector arm reaches the caller', () => {
+  const realFetch = globalThis.fetch;
+
+  // 1024d for Voyage multimodal (embedding_image / embedding_multimodal);
+  // 1536d for the text column the buggy path fell through to.
+  function stubGatewayFetch(): void {
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      const u = typeof url === 'string' ? url : url.toString();
+      const dims = u.includes('multimodalembeddings') ? 1024 : 1536;
+      const model = dims === 1024 ? 'voyage-multimodal-3' : 'text-embedding-3-large';
+      return new Response(JSON.stringify({
+        data: [{ embedding: Array.from({ length: dims }, () => 0.1), index: 0 }],
+        model,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+  }
+
+  beforeEach(() => {
+    configureGateway({
+      embedding_model: 'openai:text-embedding-3-large',
+      embedding_dimensions: 1536,
+      embedding_multimodal_model: 'voyage:voyage-multimodal-3',
+      env: { OPENAI_API_KEY: 'test-key', VOYAGE_API_KEY: 'voyage-test-key' },
+    });
+  });
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    resetGateway();
+  });
+
+  const refusal = () => Object.assign(new Error('embedding_image column is not served by this engine'), { code: 'engine_capability_missing' });
+
+  // The text column is served (empty); every multimodal column is refused.
+  const refusingEngine = (err: Error, config?: Record<string, string>) => fakeEngine({
+    searchKeyword: async () => [],
+    searchTitles: async () => [],
+    config,
+    searchVector: async (_embedding, opts) => {
+      const column = opts?.embeddingColumn;
+      if (column === 'embedding_image' || column === 'embedding_multimodal') throw err;
+      return [];
+    },
+  });
+
+  test("crossModal: 'image' rethrows the refusal (identity), not a text-only answer", async () => {
+    stubGatewayFetch();
+    const err = refusal();
+    let caught: unknown;
+    try { await hybridSearch(refusingEngine(err), QUERY, { limit: 5, crossModal: 'image' }); } catch (e) { caught = e; }
+    expect(caught).toBe(err);
+  });
+
+  test('unified multimodal routing rethrows the refusal (identity), not a text-only answer', async () => {
+    stubGatewayFetch();
+    const err = refusal();
+    let caught: unknown;
+    try {
+      await hybridSearch(refusingEngine(err, { 'search.unified_multimodal': 'true' }), QUERY, { limit: 5 });
+    } catch (e) { caught = e; }
+    expect(caught).toBe(err);
   });
 });
