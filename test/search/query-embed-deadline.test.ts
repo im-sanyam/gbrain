@@ -51,7 +51,6 @@ describe('embedQueryBounded — query-embed deadline', () => {
       // gateway raises when it stops waiting on an embed another caller also
       // waits on. Both are timeouts to the caller's classification.
       expect(isTimeoutError(e)).toBe(true);
-      expect(String((e as Error).message)).toMatch(/deadline|timed out/);
     }
     const elapsed = Date.now() - start;
     expect(threw).toBe(true);

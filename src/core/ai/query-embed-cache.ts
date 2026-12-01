@@ -17,16 +17,26 @@
  * One provider call is shared by every concurrent caller with the same key
  * (`queryEmbedInFlight`): the second identical caller awaits the first call
  * instead of paying for its own, which is what an agent's AND/OR prefetch and
- * a `query` escalation do. The entry leaves the map when its call settles and
- * on a clear, so a failed call is retried by the next caller and a call that
+ * a `query` escalation do. The entry leaves the map when its call settles,
+ * when the last caller waiting on it gives up, when its engine closes and on a
+ * clear, so a failed call is retried by the next caller and a call that
  * straddles a clear is never joined by a caller after it. A caller's own
- * signal bounds only that caller's wait: when the last waiter gives up, the
- * shared call is aborted, so the same socket-closing behavior as an unshared
- * call holds.
+ * signal bounds only that caller's wait and rejects it with its own abort
+ * reason; it never cancels another caller's wait. The shared call itself is
+ * aborted only when the last waiter gives up, and an entry older than
+ * `INFLIGHT_MAX_AGE_MS` is never joined, so a provider call that never settles
+ * cannot keep a key joinable.
  */
 
 const MAX_ENTRIES = 512;
 const TTL_MS = 10 * 60_000;
+/**
+ * A shared call older than this is never joined. The gateway bounds one embed
+ * at GBRAIN_AI_EMBED_TIMEOUT_MS (60 s by default), so an older entry is dead or
+ * past every caller's deadline; starting a fresh call keeps a transport that
+ * ignores its signal from holding a key joinable forever.
+ */
+const INFLIGHT_MAX_AGE_MS = 60_000;
 
 const entries = new Map<string, { vector: Float32Array; expiresAt: number }>();
 
@@ -38,6 +48,7 @@ interface InFlightQueryEmbed {
   /** Callers still waiting (or about to start waiting) on `promise`. */
   waiters: number;
   settled: boolean;
+  startedAt: number;
 }
 
 const inFlight = new Map<string, InFlightQueryEmbed>();
@@ -83,15 +94,24 @@ export function queryEmbedInFlight(
   start: (signal: AbortSignal) => Promise<Float32Array>,
 ): Promise<Float32Array> {
   let entry = inFlight.get(key);
+  if (entry && Date.now() - entry.startedAt > INFLIGHT_MAX_AGE_MS) {
+    // Dead or past every caller's deadline: stop joining it. Its own waiters
+    // keep the promise they hold, and `settled` stays false so the last of them
+    // still aborts the abandoned call.
+    if (inFlight.get(key) === entry) inFlight.delete(key);
+    entry = undefined;
+  }
   if (!entry) {
     const controller = new AbortController();
-    const created: InFlightQueryEmbed = { controller, waiters: 0, settled: false, promise: Promise.resolve(new Float32Array(0)) };
-    created.promise = Promise.resolve()
-      .then(() => start(controller.signal))
-      .then(
-        vector => { forget(key, created); return vector; },
-        (err: unknown) => { forget(key, created); throw err; },
-      );
+    let created: InFlightQueryEmbed = {
+      controller,
+      waiters: 0,
+      settled: false,
+      startedAt: Date.now(),
+      promise: Promise.resolve()
+        .then(() => start(controller.signal))
+        .finally(() => forget(key, created)),
+    };
     // Every waiter may have given up before the call settled: keep that
     // rejection from surfacing as an unhandledRejection.
     created.promise.catch(() => {});

@@ -1879,15 +1879,20 @@ export async function embedQuery(
   const dims = opts?.dimensions ?? cfg.embedding_dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS;
   const state = gw();
   const key = queryEmbedCacheKey(recipe.id, modelId, state.cacheTag + (cfg.base_urls?.[recipe.id] ?? ''), dims, input);
-  // A guarded caller must be admitted by its own guard, so it neither reads nor
-  // joins the shared cache: it makes its own call and publishes nothing.
-  if (hasAIInvocationGuard()) return embedQueryVector(input, opts, opts?.abortSignal);
-  const cached = cachedQueryEmbedding(key);
-  if (cached) return cached;
+  // A guarded caller must be admitted by its own guard, so it neither reads the
+  // cache nor joins an in-flight call: it makes its own admitted call, which
+  // then warms the cache like any other.
+  const guarded = hasAIInvocationGuard();
+  if (!guarded) {
+    const cached = cachedQueryEmbedding(key);
+    if (cached) return cached;
+  }
   const generation = queryEmbedGeneration();
   // Concurrent identical callers (an agent's AND/OR prefetch, `query`
   // escalation) share one provider call instead of paying for one each.
-  const v = await queryEmbedInFlight(key, opts?.abortSignal, signal => embedQueryVector(input, opts, signal));
+  const v = guarded
+    ? await embedQueryVector(input, opts, opts?.abortSignal)
+    : await queryEmbedInFlight(key, opts?.abortSignal, signal => embedQueryVector(input, opts, signal));
   if (v && !state.released) storeQueryEmbedding(key, v, generation);
   return v;
 }

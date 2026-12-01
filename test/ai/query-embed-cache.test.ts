@@ -9,6 +9,11 @@
  *  - TTL expiry and LRU eviction (512 entries) both force a provider call;
  *  - an aborted or failed embed is never cached;
  *  - a reconfigure while an embed is in flight keeps that vector out of the cache;
+ *  - two concurrent identical queries share one provider call, and each caller's
+ *    abort, the failure path, a mid-flight clear and an engine close keep the
+ *    other waiters whole;
+ *  - a guarded caller makes its own admitted call, never joins an in-flight one,
+ *    and still warms the cache;
  *  - document-side embed() stays uncached.
  */
 
@@ -100,6 +105,34 @@ describe('query-embed cache — hits', () => {
 });
 
 describe('query-embed cache — AI invocation guards', () => {
+  test('a guarded caller warms the cache for later callers', async () => {
+    const admitted: string[] = [];
+    await withAIInvocationGuard(async call => {
+      admitted.push(call.kind);
+      return { settle: async () => {} };
+    }, () => embedQuery('fresh question'));
+    expect(admitted).toEqual(['embedding']);
+    expect(calls).toEqual(['fresh question']);
+    await embedQuery('fresh question');
+    expect(calls).toHaveLength(1);
+  });
+
+  test('a guarded caller does not join an unguarded call in flight', async () => {
+    holdTransport();
+    const plain = embedQuery('widget roadmap');
+    await waitForCalls(1);
+    const admitted: string[] = [];
+    const guardedCall = withAIInvocationGuard(async call => {
+      admitted.push(call.kind);
+      return { settle: async () => {} };
+    }, () => embedQuery('widget roadmap'));
+    await waitForCalls(2);
+    releaseTransport();
+    await Promise.all([plain, guardedCall]);
+    expect(admitted).toEqual(['embedding']);
+    expect(calls).toHaveLength(2);
+  });
+
   test('a guarded caller is admitted by its guard, never served from the cache', async () => {
     await embedQuery('widget roadmap');
     const admitted: string[] = [];
@@ -298,6 +331,25 @@ describe('query-embed cache — concurrent identical callers share one provider 
     // Nothing of the abandoned call is replayed: a later caller reaches the provider.
     const v = await embedQuery('widget roadmap');
     expect(Array.from(v)).toEqual(Array.from(new Float32Array(vectorFor('widget roadmap', 1536))));
+    expect(calls).toHaveLength(2);
+  });
+
+  test('both waiters giving up together abort the shared call once', async () => {
+    holdTransport();
+    const a = new AbortController();
+    const b = new AbortController();
+    const first = embedQuery('widget roadmap', { abortSignal: a.signal });
+    await waitForCalls(1);
+    const second = embedQuery('widget roadmap', { abortSignal: b.signal });
+    await waitFor(() => __queryEmbedInFlightWaitersForTests() === 2, 'both callers on one call');
+    a.abort(new Error('first gave up'));
+    b.abort(new Error('second gave up'));
+    const settled = await Promise.allSettled([first, second]);
+    expect(settled.map(outcome => outcome.status)).toEqual(['rejected', 'rejected']);
+    expect(__queryEmbedInFlightKeysForTests()).toHaveLength(0);
+    releaseTransport();
+    // The abandoned call is not replayed: a later caller reaches the provider.
+    await embedQuery('widget roadmap');
     expect(calls).toHaveLength(2);
   });
 
