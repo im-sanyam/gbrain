@@ -1576,10 +1576,10 @@ export class PGLiteEngine implements BrainEngine {
              THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
            cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
            ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', ${rankParam})) * ${keywordPhraseFactorSql(ftsLang, rankParam, opts?.keywordPhrase === true)} * ${sourceFactorCase} AS score,
-           -- The timeline stale probe is a correlated MAX() over timeline_entries, so it
-           -- is projected after the LIMIT (below), over the returned rows only. Computed
-           -- here it ran once per matching chunk, and an OR-of-terms retry matches almost
-           -- every chunk (1,593 of 1,648 on a 1,500-page bench brain): 12.7 ms of 37 ms.
+           -- The stale flag is a correlated MAX() over timeline_entries, so it is projected
+           -- after the LIMIT (below), over the returned rows only. Projected here it ran
+           -- once per matching chunk, and the OR-of-terms retry that fills an under-filled
+           -- keyword arm matches most of a brain.
            p.updated_at AS updated_at
          FROM content_chunks cc
          JOIN pages p ON p.id = cc.page_id

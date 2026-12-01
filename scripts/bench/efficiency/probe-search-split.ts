@@ -246,18 +246,15 @@ async function main() {
   const stats = lastJson((await runCli(['stats', '--json'], env)).stdout) ?? {};
   const row: Row = {
     suite: 'hot', machine: machine(), engine, brain: label, pages: Number(stats.page_count ?? 0), chunks: Number(stats.chunk_count ?? 0),
-    command: `mcp search split${engineTiming ? ' +engine-timing' : ''}`, mode: 'warm', n: samples.length,
-    ...wallSummary, errors,
+    command: `mcp search split${engineTiming ? ' +engine-timing' : ''}`, mode: 'warm',
+    ...wallSummary, n: samples.length, errors,
     extra: { total_ms_p50: totalP50, transport_ms: transport, stages, stage_sum: stageSum, overlapped, parts, engine: engineTop, sql: sqlTop.slice(0, 40), statements: statementRows, response_bytes_p50: med(pick((s) => s.bytes)), json_parse_ms_p50: round(med(pick((s) => s.parseMs)), 2), keyword_total_p50: med(pick((s) => s.count ?? 0)) },
   };
-  appendRows(out, rowsFile(out), [row]);
+  appendRows(out, [row]);
   if (statementRows) for (const [name, v] of Object.entries(statementRows)) log(`  statement ${name}: p50 ${v.p50_ms} p95 ${v.p95_ms} n=${v.n}`);
   writeJson(join(WORK, 'results', `search-split-${engine}-${label}.json`), { conditions: { engine, label, n: samples.length, warmup: WARMUP, fixed_query: !!fixedQuery }, row, samples });
   log(`done: ${samples.length} samples`);
 }
-
-/** Rows land in the shared JSONL; the full per-sample record goes to its own JSON file. */
-function rowsFile(file: string) { ensureDir(join(WORK, 'results')); return file; }
 
 /**
  * Isolated statement service time: the same engine methods one at a time, no
