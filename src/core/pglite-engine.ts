@@ -1575,10 +1575,7 @@ export class PGLiteEngine implements BrainEngine {
            CASE WHEN NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL
              THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
            cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
-           ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', ${rankParam})) * ${keywordPhraseFactorSql(ftsLang, rankParam, opts?.keywordPhrase === true)} * ${sourceFactorCase} AS score,
-           CASE WHEN p.updated_at < (
-             SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = p.id
-           ) THEN true ELSE false END AS stale
+           ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', ${rankParam})) * ${keywordPhraseFactorSql(ftsLang, rankParam, opts?.keywordPhrase === true)} * ${sourceFactorCase} AS score
          FROM content_chunks cc
          JOIN pages p ON p.id = cc.page_id
          JOIN sources s ON s.id = p.source_id
@@ -1590,10 +1587,13 @@ export class PGLiteEngine implements BrainEngine {
          ORDER BY score DESC, page_id ASC, chunk_id ASC
          LIMIT $2
        ),
-       ${buildBestPerPagePoolCte('ranked')}
-       SELECT * FROM best_per_page
-       ORDER BY score DESC, page_id ASC, chunk_id ASC
-       LIMIT $3 OFFSET $4`;
+       ${buildBestPerPagePoolCte('ranked')},
+       -- TODOS item 70: stale is per page, so evaluate it after the limit, for the returned rows only.
+       page_hits AS (SELECT * FROM best_per_page ORDER BY score DESC, page_id ASC, chunk_id ASC LIMIT $3 OFFSET $4)
+       SELECT ph.*, CASE WHEN p.updated_at < (SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = ph.page_id)
+         THEN true ELSE false END AS stale
+       FROM page_hits ph JOIN pages p ON p.id = ph.page_id
+       ORDER BY ph.score DESC, ph.page_id ASC, ph.chunk_id ASC`;
 
     const { rows: strict } = opts?.orFill ? { rows: [] } : await this.db.query(keywordSql, params);
     // D2 fix (fix/title-retrieval-arm): when the strict AND finds nothing,
