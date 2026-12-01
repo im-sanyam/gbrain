@@ -80,7 +80,7 @@ import { reportEmbeddingAuthFailure } from './key-warnings.ts';
 import { buildGatewayConfig, foldNativeBaseUrlsFromFilePlane } from './build-gateway-config.ts';
 import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationGuard, isAIInvocationPolicyError } from './invocation-guard.ts';
 import { installAICallLogFromEnv } from './call-log.ts';
-import { cachedQueryEmbedding, clearQueryEmbedCache, queryEmbedCacheKey, queryEmbedGeneration, storeQueryEmbedding } from './query-embed-cache.ts';
+import { cachedQueryEmbedding, clearQueryEmbedCache, queryEmbedCacheKey, queryEmbedGeneration, queryEmbedInFlight, storeQueryEmbedding } from './query-embed-cache.ts';
 import { createGuardedGeneration, chatInvocation } from './guarded-generation.ts';
 installAiSdkWarningWriter();
 const guardedGeneration = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS);
@@ -1879,9 +1879,30 @@ export async function embedQuery(
   const dims = opts?.dimensions ?? cfg.embedding_dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS;
   const state = gw();
   const key = queryEmbedCacheKey(recipe.id, modelId, state.cacheTag + (cfg.base_urls?.[recipe.id] ?? ''), dims, input);
-  const cached = hasAIInvocationGuard() ? undefined : cachedQueryEmbedding(key);
-  if (cached) return cached;
+  // A guarded caller must be admitted by its own guard, so it neither reads the
+  // cache nor joins an in-flight call: it makes its own admitted call, which
+  // then warms the cache like any other.
+  const guarded = hasAIInvocationGuard();
+  if (!guarded) {
+    const cached = cachedQueryEmbedding(key);
+    if (cached) return cached;
+  }
   const generation = queryEmbedGeneration();
+  // Concurrent identical callers (an agent's AND/OR prefetch, `query`
+  // escalation) share one provider call instead of paying for one each.
+  const v = guarded
+    ? await embedQueryVector(input, opts, opts?.abortSignal)
+    : await queryEmbedInFlight(key, opts?.abortSignal, signal => embedQueryVector(input, opts, signal));
+  if (v && !state.released) storeQueryEmbedding(key, v, generation);
+  return v;
+}
+
+/** The provider call behind `embedQuery`: one query text, one vector. */
+async function embedQueryVector(
+  input: string,
+  opts: { embeddingModel?: string; dimensions?: number } | undefined,
+  signal?: AbortSignal,
+): Promise<Float32Array> {
   const [v] = await embed([input], {
     inputType: 'query',
     embeddingModel: opts?.embeddingModel,
@@ -1889,9 +1910,8 @@ export async function embedQuery(
     // v0.42.20.0 (Fix 3) — forward a caller deadline so the query-time embed
     // can be bounded BELOW the CLI force-exit; composes with the gateway embed
     // default via withDefaultTimeout (shorter wins).
-    abortSignal: opts?.abortSignal,
+    abortSignal: signal,
   });
-  if (v && !state.released) storeQueryEmbedding(key, v, generation);
   return v;
 }
 
