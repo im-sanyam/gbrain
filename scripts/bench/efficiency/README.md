@@ -10,11 +10,12 @@ Requires Bun >= 1.4.4 (the repo's `engines.bun`) and Docker for the Postgres eng
 | File | What it does |
 |---|---|
 | `lib.ts` | Row schema (machine, engine, brain, pages, chunks, command, mode, N, p50, p95), percentiles, CLI runner, provider price table. |
-| `preload-instrument.ts` | `bun --preload` hook. `BENCH_USAGE_LOG` records every outbound HTTP call (host, path, ms, model, token usage; no bodies). `BENCH_ENGINE_TIMING` times every PGLite/Postgres engine method (outermost calls only) and process CPU. No product code changes. |
+| `preload-instrument.ts` | `bun --preload` hook. `BENCH_USAGE_LOG` records every outbound HTTP call (host, path, ms, model, token usage; no bodies). `BENCH_ENGINE_TIMING` times every PGLite/Postgres engine method (outermost calls only) and process CPU; `BENCH_SQL_LOG` names each raw statement (head only, never parameters). No product code changes. |
 | `materialize-pull.ts` | Pull directory -> importable markdown dir (`content` copied, field-only pages re-serialized, oversize pages replaced by size-matched synthetic stand-ins). |
 | `synth-brain.ts` | `shape` (manifest -> shape JSON, counts/sizes only), `full-shape` (~5,000 pages over 8 sources), `gen` (deterministic synthetic brain, `--scale`, `--seed`). |
 | `bench-import.ts` | Fresh isolated brain (GBRAIN_HOME) per engine; times init, per-source import, `extract all`, `embed --stale`; engine/HTTP/CPU split per phase; in-process parse and chunk probe; tokens and USD from provider usage. |
 | `bench-hot.ts` | Hot paths, cold (fresh CLI process per sample) and warm (one long-lived `gbrain serve` stdio MCP process): search, query with/without expansion, get_page, list_pages, recall, doctor, MCP stdio startup + call, HTTP serve startup + call, one-page sync. |
+| `probe-search-split.ts` | Warm `search` split from the server's own `SearchTimings`: one long-lived `gbrain serve` stdio MCP process, per sample the wall round trip, server `total_ms`, stages, overlapped work, response bytes and JSON parse cost; `--engine-timing` adds engine method ms per call (minus a zero-call control), `--statements` times each search statement in isolation, `--cpu-prof` writes a profile. Query strings are sampled, never printed. |
 | `probe-pg.ts` | Warm stdio MCP tool against a Postgres bench brain with `pg_stat_statements` reset around N calls: p50/p95, DB time per call, top statements (placeholders only). `--jit off` A/Bs Postgres JIT for the run. |
 | `probe-cold.ts` | Cold CLI start split: bun start, module graph, `--version`, real reads, each with stdout piped and with `GBRAIN_FLUSH_GRACE_MS=0` (the non-TTY exit-flush grace). |
 | `probe-rerank.ts` | Direct Voyage `/v1/rerank` grid over `top_n_in x max_doc_tokens` and models on candidate sets drawn from a Postgres bench brain: billed tokens/call, $/1k queries, p50/p95, top-5 agreement with the 25x1400 default (a drift signal, not quality). Spends ~$0.1 per 20-query grid. |
@@ -38,6 +39,8 @@ bun scripts/bench/efficiency/report.ts
 # Postgres statement probe and cold-start split
 bun scripts/bench/efficiency/probe-pg.ts --label synth-full --tool list_pages --args '{"limit":50}' --jit off
 bun scripts/bench/efficiency/probe-cold.ts --label synth-full --engine postgres
+# where the warm search time goes
+bun scripts/bench/efficiency/probe-search-split.ts --engine pglite --label synth-1x --n 25 --warmup 5
 # chunk pass and scoped vector search, before/after from two pinned worktrees
 bun scripts/bench/efficiency/bench-chunk.ts --data $BENCH_WORK/import/synth-full --n 20
 bun scripts/bench/efficiency/vector-scope-share.ts postgresql://postgres:postgres@127.0.0.1:5440/bench_synth-full sessions notes-b all --queries 25 [--remote]

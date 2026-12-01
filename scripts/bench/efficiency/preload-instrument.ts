@@ -9,6 +9,10 @@
  *                                  method; on exit write calls + wall ms per method for
  *                                  outermost calls only (nested engine calls are not
  *                                  double-counted), plus process CPU and wall time.
+ *   BENCH_SQL_LOG=<file.jsonl>   with BENCH_ENGINE_TIMING: one line per raw statement
+ *                                  (method, whitespace-collapsed SQL head under 160
+ *                                  chars, wall ms). Parameters are never written, so
+ *                                  query text cannot leak; the head names the statement.
  */
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -16,6 +20,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 const T0 = performance.now();
 const usageLog = process.env.BENCH_USAGE_LOG;
 const timingFile = process.env.BENCH_ENGINE_TIMING;
+const sqlLog = process.env.BENCH_SQL_LOG;
+const sqlRows: Array<{ method: string; sql: string; ms: number }> = [];
 
 if (usageLog) {
   const realFetch = globalThis.fetch;
@@ -66,9 +72,14 @@ if (timingFile) {
         if (als.getStore()) return orig.apply(this, args);
         const t0 = performance.now();
         const done = () => {
+          const ms = performance.now() - t0;
           const s = (stats[`${label}.${name}`] ??= { calls: 0, ms: 0 });
           s.calls++;
-          s.ms += performance.now() - t0;
+          s.ms += ms;
+          // Raw statements only, and only when asked: the head names the statement, the params stay out.
+          if (sqlLog && (name === 'executeRaw' || name === 'executeRawDirect') && typeof args[0] === 'string') {
+            sqlRows.push({ method: `${label}.${name}`, sql: (args[0] as string).replace(/\s+/g, ' ').trim().slice(0, 160), ms });
+          }
         };
         return als.run(true, () => {
           let out: any;
@@ -87,6 +98,7 @@ if (timingFile) {
   process.on('exit', () => {
     const cpu = process.cpuUsage();
     const rounded = Object.fromEntries(Object.entries(stats).sort((a, b) => b[1].ms - a[1].ms).map(([k, v]) => [k, { calls: v.calls, ms: Math.round(v.ms) }]));
+    if (sqlLog) writeFileSync(sqlLog, sqlRows.map((r) => JSON.stringify(r) + '\n').join(''));
     writeFileSync(timingFile, JSON.stringify({ wall_ms: Math.round(performance.now() - T0), cpu_user_ms: Math.round(cpu.user / 1000), cpu_system_ms: Math.round(cpu.system / 1000), engine: rounded }, null, 1));
   });
 }
