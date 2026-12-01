@@ -19,6 +19,7 @@ import {
   __setEmbedTransportForTests,
 } from '../../src/core/ai/gateway.ts';
 import { embedQueryBounded, makeQueryEmbedDeadline } from '../../src/core/search/hybrid.ts';
+import { isTimeoutError } from '../../src/core/search/hybrid/degraded.ts';
 
 describe('embedQueryBounded — query-embed deadline', () => {
   beforeEach(() => {
@@ -45,7 +46,12 @@ describe('embedQueryBounded — query-embed deadline', () => {
       await embedQueryBounded('locker code', undefined, dl);
     } catch (e) {
       threw = true;
-      expect(String((e as Error).message)).toContain('deadline');
+      // Two defenses fire on this 2s deadline and either may win: the race's
+      // own message, or the caller's AbortSignal.timeout reason, which the
+      // gateway raises when it stops waiting on an embed another caller also
+      // waits on. Both are timeouts to the caller's classification.
+      expect(isTimeoutError(e)).toBe(true);
+      expect(String((e as Error).message)).toMatch(/deadline|timed out/);
     }
     const elapsed = Date.now() - start;
     expect(threw).toBe(true);
