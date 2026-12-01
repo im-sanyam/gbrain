@@ -244,6 +244,10 @@ function assemble(a: {
 }): CjkKeywordSql {
   const { dedup, fromClause, scoreExpr, orderExpr, whereLikeClause, detailFilter, extraFilter, hardExcludeClause, visibilityClause, innerLimitIndex, limitIndex, offsetIndex, params } = a;
   if (dedup) {
+    // `stale` is a per-page flag, so it is computed after the user LIMIT: once
+    // per returned page, not once per row of the pooled window (which holds up
+    // to 3x the requested limit). TODOS "PGLite keyword arm computes `stale`
+    // for every matched chunk".
     return {
       sql: `WITH ranked AS (
            SELECT
@@ -254,10 +258,7 @@ function assemble(a: {
              CASE WHEN NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL
                THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
              cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
-             ${scoreExpr} AS score,
-             CASE WHEN p.updated_at < (
-               SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = p.id
-             ) THEN true ELSE false END AS stale
+             ${scoreExpr} AS score
            FROM ${fromClause}
            JOIN pages p ON p.id = cc.page_id
            JOIN sources s ON s.id = p.source_id
@@ -266,10 +267,12 @@ function assemble(a: {
            ORDER BY ${orderExpr}, page_id ASC, chunk_id ASC
            LIMIT $${innerLimitIndex}
          ),
-         ${buildBestPerPagePoolCte('ranked')}
-         SELECT * FROM best_per_page
-         ORDER BY score DESC, page_id ASC, chunk_id ASC
-         LIMIT $${limitIndex} OFFSET $${offsetIndex}`,
+         ${buildBestPerPagePoolCte('ranked')},
+         page_hits AS (SELECT * FROM best_per_page ORDER BY score DESC, page_id ASC, chunk_id ASC LIMIT $${limitIndex} OFFSET $${offsetIndex})
+         SELECT ph.*, CASE WHEN p.updated_at < (SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = ph.page_id)
+           THEN true ELSE false END AS stale
+         FROM page_hits ph JOIN pages p ON p.id = ph.page_id
+         ORDER BY ph.score DESC, ph.page_id ASC, ph.chunk_id ASC`,
       params,
     };
   }
