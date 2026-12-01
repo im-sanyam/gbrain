@@ -1,0 +1,4 @@
+**The PGLite keyword statement computes the `stale` flag for the pages it returns, not for every matched chunk.**
+
+### Performance
+- The FTS keyword statement behind `searchKeyword` (not the CJK fallback) evaluated `SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = p.id` inside the pre-limit ranked CTE, once per matched chunk (its innermost select has no `LIMIT`) instead of once per returned page. The flag now runs after the page pool and the user `LIMIT`, on at most `limit` rows. Interleaved on a 10k-page PGLite brain, `searchKeyword(limit 60)` p50 moved from 84.3 ms to 74.2 ms with an empty timeline and from 87.3 ms to 73.6 ms with timeline entries (25 samples per variant per condition, 5 alternating process runs). Rows, order, paging and the flag's value are unchanged (`test/keyword-stale-after-limit.test.ts`).
